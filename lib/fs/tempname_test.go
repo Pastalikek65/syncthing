@@ -23,6 +23,28 @@ func TestLongTempFilename(t *testing.T) {
 	}
 }
 
+func TestTempNameWithTempDir(t *testing.T) {
+	name := filepath.Join("foo", "bar", "short.txt")
+
+	got := TempNameWithTempDir(name, "", UnixTempPrefix)
+	if want := filepath.Join("foo", "bar", ".syncthing.short.txt.tmp"); got != want {
+		t.Errorf("empty temp dir: got %q, want %q", got, want)
+	}
+
+	got = TempNameWithTempDir(name, filepath.Join(".stfolder", "tempfiles"), UnixTempPrefix)
+	if want := filepath.Join(".stfolder", "tempfiles", "foo", "bar", ".syncthing.short.txt.tmp"); got != want {
+		t.Errorf("with temp dir: got %q, want %q", got, want)
+	}
+}
+
+func TestTempNameWithTempDirCollisions(t *testing.T) {
+	a := TempNameWithTempDir(filepath.Join("foo", "bar.txt"), filepath.Join(".stfolder", "tempfiles"), UnixTempPrefix)
+	b := TempNameWithTempDir(filepath.Join("quux", "bar.txt"), filepath.Join(".stfolder", "tempfiles"), UnixTempPrefix)
+	if a == b {
+		t.Errorf("expected distinct temp names, got both %q", a)
+	}
+}
+
 func benchmarkTempName(b *testing.B, filename string) {
 	filename = filepath.Join("/Users/marieantoinette", filename)
 

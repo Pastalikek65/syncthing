@@ -43,6 +43,16 @@ func IsTemporary(name string) bool {
 }
 
 func TempNameWithPrefix(name, prefix string) string {
+	return TempNameWithTempDir(name, "", prefix)
+}
+
+// TempNameWithTempDir is like TempNameWithPrefix, but if tempDir is non-empty
+// the temporary file is placed below tempDir instead of next to the target
+// file. The relative directory structure of the target file is preserved
+// below tempDir, so two target files with the same name in different
+// directories do not collide. The target file must live on the same
+// filesystem as tempDir for the final rename to work.
+func TempNameWithTempDir(name, tempDir, prefix string) string {
 	tdir := filepath.Dir(name)
 	tbase := filepath.Base(name)
 	var tname string
@@ -51,9 +61,18 @@ func TempNameWithPrefix(name, prefix string) string {
 	} else {
 		tname = prefix + tbase + ".tmp"
 	}
-	return filepath.Join(tdir, tname)
+	if tempDir == "" {
+		return filepath.Join(tdir, tname)
+	}
+	return filepath.Join(tempDir, tdir, tname)
 }
 
 func TempName(name string) string {
 	return TempNameWithPrefix(name, tempPrefix())
+}
+
+// TempNameWithDir is like TempName, but places the temporary file below
+// tempDir instead of next to the target file. See TempNameWithTempDir.
+func TempNameWithDir(name, tempDir string) string {
+	return TempNameWithTempDir(name, tempDir, tempPrefix())
 }

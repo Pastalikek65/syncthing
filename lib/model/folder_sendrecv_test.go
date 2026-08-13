@@ -133,6 +133,29 @@ func setupSendReceiveFolder(t testing.TB, files ...protocol.FileInfo) (*testMode
 // 02005008 - Existing file (currently in the index)
 // 02340070 - Temp file on the disk
 
+func TestHandleFileWithTempDir(t *testing.T) {
+	existingBlocks := []int{0, 2, 0, 0, 5, 0, 0, 8}
+	existingFile := setupFile("filex", existingBlocks)
+
+	_, f := setupSendReceiveFolder(t, existingFile)
+
+	f.TempDir = filepath.Join(".stfolder", "tempfiles")
+	copyChan := make(chan copyBlocksState, 1)
+
+	if err := f.handleFile(t.Context(), existingFile, copyChan); err != nil {
+		t.Fatal(err)
+	}
+
+	state := <-copyChan
+	if got, want := state.tempName, filepath.Join(".stfolder", "tempfiles", ".syncthing.filex.tmp"); got != want {
+		t.Errorf("temp name = %q, want %q", got, want)
+	}
+
+	if _, err := f.mtimefs.Stat(filepath.Join(".stfolder", "tempfiles")); err != nil {
+		t.Errorf("temp dir not created: %v", err)
+	}
+}
+
 func TestHandleFile(t *testing.T) {
 	// After the diff between required and existing we should:
 	// Copy: 2, 5, 8
@@ -1327,4 +1350,53 @@ func startCopier(ctx context.Context, f *sendReceiveFolder, pullChan chan<- pull
 		f.copierRoutine(ctx, copyChan, pullChan, finisherChan)
 	})
 	return copyChan, wg
+}
+
+func TestCleanupTempDir(t *testing.T) {
+	_, f := setupSendReceiveFolder(t)
+
+	// TempDir not configured: nothing should happen.
+	if err := f.cleanupTempDir(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Configure a temp dir inside the folder.
+	f.TempDir = filepath.Join(".stfolder", "tempfiles")
+	if err := f.mtimefs.MkdirAll(f.TempDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// A recent temp file must survive.
+	recent := fs.TempNameWithDir("dir/recent.txt", f.TempDir)
+	if err := f.mtimefs.MkdirAll(filepath.Dir(recent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if fd, err := f.mtimefs.Create(recent); err != nil {
+		t.Fatal(err)
+	} else {
+		fd.Close()
+	}
+
+	// A stale temp file must be removed.
+	stale := fs.TempNameWithDir("dir/stale.txt", f.TempDir)
+	if fd, err := f.mtimefs.Create(stale); err != nil {
+		t.Fatal(err)
+	} else {
+		fd.Close()
+	}
+	old := time.Now().Add(-24 * time.Hour)
+	if err := f.mtimefs.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.cleanupTempDir(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := f.mtimefs.Stat(recent); err != nil {
+		t.Errorf("recent temp file was removed: %v", err)
+	}
+	if _, err := f.mtimefs.Lstat(stale); !fs.IsNotExist(err) {
+		t.Errorf("stale temp file still exists: %v", err)
+	}
 }

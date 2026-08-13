@@ -170,6 +170,10 @@ func newSendReceiveFolder(model *model, ignores *ignore.Matcher, cfg config.Fold
 func (f *sendReceiveFolder) pull(ctx context.Context) (bool, error) {
 	f.sl.DebugContext(ctx, "Pulling")
 
+	if err := f.cleanupTempDir(ctx); err != nil {
+		f.sl.WarnContext(ctx, "Error cleaning up temporary files", slogutil.Error(err))
+	}
+
 	scanChan := make(chan string)
 	go f.pullScannerRoutine(ctx, scanChan)
 	defer func() {
@@ -1054,7 +1058,13 @@ func (f *sendReceiveFolder) renameFile(cur, source, target protocol.FileInfo, db
 		return err
 	}
 
-	tempName := fs.TempName(target.Name)
+	tempName := fs.TempNameWithDir(target.Name, f.TempDir)
+
+	if f.TempDir != "" {
+		if err := f.mtimefs.MkdirAll(filepath.Dir(tempName), 0o755); err != nil {
+			return err
+		}
+	}
 
 	if f.versioner != nil {
 		err = f.CheckAvailableSpace(uint64(source.Size)) //nolint:gosec
@@ -1134,7 +1144,15 @@ func (f *sendReceiveFolder) handleFile(ctx context.Context, file protocol.FileIn
 
 	have, _ := blockDiff(curFile.Blocks, file.Blocks)
 
-	tempName := fs.TempName(file.Name)
+	tempName := fs.TempNameWithDir(file.Name, f.TempDir)
+
+	if f.TempDir != "" {
+		// The temp file lives below the folder temp dir, which may not
+		// exist yet. Create the parent directories for it.
+		if err := f.mtimefs.MkdirAll(filepath.Dir(tempName), 0o755); err != nil {
+			return err
+		}
+	}
 
 	populateOffsets(file.Blocks)
 
@@ -2250,4 +2268,46 @@ func existingConflicts(name string, fs fs.Filesystem) []string {
 		slog.Debug("Globbing for conflicts failed", slogutil.Error(err))
 	}
 	return matches
+}
+
+// cleanupTempDir creates the folder temp directory, if a TempDir is
+// configured, and removes temporary files in it that are older than the
+// configured temp lifetime. Temporary files placed inside the folder's
+// internal directory are not visited by the regular scanner, so they need
+// to be cleaned up here.
+func (f *sendReceiveFolder) cleanupTempDir(ctx context.Context) error {
+	if f.TempDir == "" {
+		return nil
+	}
+
+	if err := f.mtimefs.MkdirAll(f.TempDir, 0o755); err != nil {
+		return err
+	}
+
+	lifetime := time.Duration(f.model.cfg.Options().KeepTemporariesH) * time.Hour
+	now := time.Now()
+
+	var err error
+	f.mtimefs.Walk(f.TempDir, func(path string, info fs.FileInfo, walkErr error) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.IsDir() {
+			return nil
+		}
+		if fs.IsTemporary(path) && info.ModTime().Add(lifetime).Before(now) {
+			f.sl.DebugContext(ctx, "Removing stale temporary file", slogutil.FilePath(path))
+			if rerr := f.mtimefs.Remove(path); rerr != nil && err == nil {
+				err = rerr
+			}
+		}
+		return nil
+	})
+
+	return err
 }
